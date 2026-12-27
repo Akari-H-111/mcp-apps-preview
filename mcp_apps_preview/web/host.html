@@ -1,48 +1,144 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MCP Apps Preview</title>
-<link rel="stylesheet" href="/host.css">
-<script src="/host.js" defer></script>
-</head>
-<body>
-<header>
-  <div><b>MCP Apps Preview</b> <span id="server" class="muted">connecting…</span></div>
-  <div class="controls">
-    <label>Container
-      <select id="preset">
-        <option value="chat">Chat · 720 wide, flexible height</option>
-        <option value="display">Smart display · 960×540 fixed</option>
-        <option value="phone">Phone · 390 wide, flexible</option>
-      </select>
-    </label>
-    <label>Theme <select id="theme"><option value="light">light</option><option value="dark">dark</option></select></label>
-  </div>
-</header>
-<main>
-  <aside class="tools">
-    <h2>Tools</h2>
-    <ul id="tools"></ul>
-    <form id="call-form" hidden>
-      <h3 id="tool-name"></h3>
-      <p id="tool-desc" class="muted"></p>
-      <label for="args">Arguments (JSON)</label>
-      <textarea id="args" spellcheck="false" rows="10"></textarea>
-      <button type="submit">Call as the agent</button>
-      <p id="call-status" class="muted" role="status"></p>
-    </form>
-  </aside>
-  <section class="stage">
-    <div id="frame-box" class="frame-box chat"><p class="muted empty">Call a tool that declares <code>_meta.ui.resourceUri</code> to render its view.</p></div>
-  </section>
-  <aside class="log">
-    <div class="tabs"><button id="tab-log" class="on">Messages</button><button id="tab-lint">Lint</button><button id="tab-result">Result</button></div>
-    <ol id="log" class="panel" aria-live="polite"></ol>
-    <div id="lint" class="panel" hidden></div>
-    <pre id="result" class="panel" hidden></pre>
-  </aside>
-</main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>MCP Apps Preview</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='26' rx='4' stroke='%235589fa' stroke-width='4' fill='%23131519'/%3E%3Cpath fill='white' d='M10 11h12v10H10z'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/host.css" />
+    <script src="/host.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="32" height="32" fill="none" aria-hidden="true">
+          <path stroke="#86a6ff" stroke-width="3.4" d="M4 14V5h10M22 5h10v9M32 22v9H22M14 31H4v-9" />
+          <path d="M11 12h14v12H11z" fill="#e8eeff" /></svg
+        >MCP Apps Preview
+      </div>
+      <span id="server" role="status">Connecting…</span>
+      <button id="about">Quick guide <kbd>?</kbd></button>
+    </header>
+    <main>
+      <aside class="rail">
+        <div class="row">
+          <h2>Tools <span class="count" id="total"></span></h2>
+          <button id="reload" aria-label="Reload tools" title="Reload tools">↻</button>
+        </div>
+        <input type="search" id="search" aria-label="Search tools" placeholder="Find a tool" />
+        <ul id="tools"></ul>
+        <p id="empty-tools" hidden></p>
+        <div id="server-info"></div>
+      </aside>
+      <section class="workspace" aria-label="Preview">
+        <div class="topline">
+          <h1>Preview</h1>
+          <div class="controls">
+            <label
+              ><span class="sr">Container</span>
+              <select id="preset">
+                <option value="chat">Chat · 720</option>
+                <option value="display">Display · 960</option>
+                <option value="phone">Phone · 390</option>
+              </select></label
+            >
+            <label
+              ><span class="sr">App theme</span
+              ><select id="theme">
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select></label
+            >
+            <button id="expand" aria-label="Expand preview" title="Expand preview">
+              <svg
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                viewBox="0 0 20 20"
+              >
+                <path d="M2 8V2h6m4 0h6v6m0 4v6h-6m-4 0H2v-6" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="stage" id="stage">
+          <div id="scale">
+            <div id="frame-box" class="frame-box chat">
+              <p class="empty">Choose a tool to preview its output.</p>
+            </div>
+          </div>
+        </div>
+        <div class="statusline">
+          <span id="view-state" role="status">No view</span><span id="dimensions"></span>
+        </div>
+      </section>
+      <aside class="inspector">
+        <h2>Request</h2>
+        <form id="call-form" hidden>
+          <h3 id="tool-name"></h3>
+          <p id="tool-desc"></p>
+          <div id="choices"></div>
+          <div class="row args-tools">
+            <label for="args">Arguments</label><button type="button" id="format">Format</button
+            ><button type="button" id="reset">Reset</button>
+          </div>
+          <textarea id="args" spellcheck="false" rows="6" aria-describedby="call-status"></textarea>
+          <button id="run" type="submit">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M3 1 15 8 3 15Z" /></svg
+            >Run tool <kbd>⌘ ↵</kbd>
+          </button>
+          <div id="call-status" role="status"></div>
+          <details>
+            <summary>Input schema</summary>
+            <pre id="schema"></pre>
+          </details>
+          <details>
+            <summary>Tool details</summary>
+            <pre id="definition"></pre>
+          </details>
+        </form>
+      </aside>
+      <section class="console" aria-label="Diagnostics">
+        <div class="tabline">
+          <div class="tabs" role="tablist" aria-label="Inspect">
+            <button id="tab-log" role="tab" aria-controls="log" aria-selected="true">
+              Messages <span id="log-count" class="count">0</span>
+            </button>
+            <button id="tab-result" role="tab" aria-controls="result" aria-selected="false">Result</button>
+            <button id="tab-lint" role="tab" aria-controls="lint" aria-selected="false">Lint</button>
+          </div>
+          <div class="actions">
+            <button id="clear-log">Clear</button><button id="save" disabled>Export JSON ↓</button>
+          </div>
+        </div>
+        <ol id="log" role="tabpanel" aria-labelledby="tab-log" class="panel"></ol>
+        <div id="lint" role="tabpanel" aria-labelledby="tab-lint" class="panel" hidden></div>
+        <pre id="result" role="tabpanel" aria-labelledby="tab-result" class="panel" hidden>
+No result yet.</pre>
+      </section>
+    </main>
+    <dialog id="guide">
+      <form method="dialog"><button>Close</button></form>
+      <h2>Quick guide</h2>
+      <p>
+        Choose a tool and edit its JSON arguments. Choose a suggested argument to update the draft. Run it
+        with ⌘ + Enter or Ctrl + Enter. A view opens in the center when the tool declares one.
+      </p>
+      <p><b>App only</b> tools can run from an app. The host shows their input schema for reference.</p>
+      <p>
+        <b>Lint</b> checks the connected server. Expand a message to inspect its payload. The host retains
+        the latest 200 messages and truncates long details.
+      </p>
+      <p>
+        Switching tools clears the visible result and leaves any in-flight server work running. Review
+        exported data before sharing it. Use trusted development servers and sample data.
+      </p>
+    </dialog>
+  </body>
 </html>

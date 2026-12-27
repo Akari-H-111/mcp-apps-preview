@@ -12,9 +12,8 @@ import json
 import re
 from urllib.parse import urlparse
 
-from .client import UI_MIME, MCPError, ui_link
+from .client import UI_MIME, MCPError, ui_link, nonblank, valid_visibility, valid_uri
 
-VISIBILITY = {"model", "app"}
 CSP_KEYS = ("connectDomains", "resourceDomains", "frameDomains", "baseUriDomains")
 _SRC = re.compile(r"""(?:src|href)\s*=\s*["'](https?://[^"'\s>]+)""", re.I)
 _IMPORT = re.compile(r"""(?:import\s[^;]*?from\s*|import\s*\(\s*|@import\s+(?:url\()?)\s*["'](https?://[^"'\s)]+)""", re.I)
@@ -37,8 +36,48 @@ class Report:
         return {"ok": not self.errors, "counts": counts, "findings": self.findings}
 
 
+class ResourceError(MCPError):
+    def __init__(self, rule, message):
+        super().__init__(message)
+        self.rule = rule
+
+
+def resource_item(result, uri):
+    contents = result.get("contents") if isinstance(result, dict) else None
+    if not isinstance(contents, list) or not contents:
+        raise ResourceError("resource-empty", "resources/read must return a nonempty contents array")
+    matches = [item for item in contents if isinstance(item, dict) and item.get("uri") == uri]
+    if len(matches) != 1:
+        raise ResourceError("resource-uri-echo", f"Expected one entry for {uri!r}, found {len(matches)}")
+    item = matches[0]
+    meta = item.get("_meta", {})
+    if not isinstance(meta, dict) or not isinstance(meta.get("ui", {}), dict):
+        raise ResourceError("resource-meta-shape", "Expected objects for _meta and _meta.ui")
+    return item
+
+
+def resource_html(item):
+    if "blob" in item and "text" not in item:
+        try:
+            html = base64.b64decode(item["blob"], validate=True).decode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ResourceError("resource-blob", "Expected base64-encoded UTF-8 HTML") from exc
+    else:
+        html = item.get("text") if "blob" not in item else None
+    if not nonblank(html):
+        raise ResourceError("resource-content", "Provide HTML in exactly one of text or blob")
+    try:
+        html.encode("utf-8")
+    except UnicodeError as exc:
+        raise ResourceError("resource-content", "Expected UTF-8 HTML") from exc
+    return html
+
+
 def _origin(url):
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
     return f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else None
 
 
@@ -60,6 +99,7 @@ def check_csp(report, subject, csp):
     if not isinstance(csp, dict):
         report.add("error", "csp-shape", subject, "_meta.ui.csp must be an object")
         return {}
+    valid = {}
     for key, value in csp.items():
         if key not in CSP_KEYS:
             report.add("warning", "csp-unknown-key", subject, f"Unknown CSP key {key!r}; hosts ignore it")
@@ -67,11 +107,12 @@ def check_csp(report, subject, csp):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             report.add("error", "csp-shape", subject, f"csp.{key} must be a list of origin strings")
             continue
+        valid[key] = value
         for origin in value:
             if not re.match(r"^(https|wss)://(\*\.)?[A-Za-z0-9.-]+(:\d+)?$", origin):
                 report.add("warning", "csp-origin", subject,
                            f"csp.{key} entry {origin!r} is not an https/wss origin (no paths); hosts may reject it")
-    return csp
+    return valid
 
 
 def check_html(report, subject, html, csp):
@@ -107,34 +148,57 @@ def lint(client, calls=None):
         report.add("info", "protocol", "server", f"Negotiated protocol {client.protocol}")
     try:
         tools = client.tools()
+        if not isinstance(tools, list):
+            raise MCPError("Expected an array of tools")
     except MCPError as exc:
         report.add("error", "tools-list", "server", f"tools/list failed: {exc}")
         return report
     listed = {}
     try:
-        listed = {r.get("uri"): r for r in client.resources()}
+        resources = client.resources()
+        if not isinstance(resources, list):
+            raise MCPError("Expected an array of resources")
+        for item in resources:
+            if not isinstance(item, dict) or not nonblank(item.get("uri")):
+                report.add("error", "resource-uri", "server", "Expected a resource with a URI")
+                continue
+            uri = item["uri"]
+            if uri in listed:
+                report.add("error", "duplicate-resource", uri, "Resource URI appears more than once")
+                continue
+            listed[uri] = item
     except MCPError as exc:
         report.add("warning", "resources-list", "server", f"resources/list failed: {exc}")
     ui_tools = 0
     read_cache = {}
+    names, duplicates = set(), set()
     for tool in tools:
-        name = f"tool {tool.get('name')}"
-        meta = tool.get("_meta") or {}
-        if "ui" in meta and not isinstance(meta["ui"], dict):
-            report.add("error", "tool-meta-shape", name, "_meta.ui must be an object")
+        if not isinstance(tool, dict) or not nonblank(tool.get("name")):
+            report.add("error", "tool-name", "server", "Expected a tool with a nonempty name")
             continue
-        uri, visibility, deprecated = ui_link(tool)
+        name = f"tool {tool['name']}"
+        if tool["name"] in names:
+            duplicates.add(tool["name"])
+            report.add("error", "duplicate-tool", name, "Tool name appears more than once")
+        names.add(tool["name"])
+        if not isinstance(tool.get("inputSchema", {}), dict):
+            report.add("error", "tool-schema", name, "Expected an object for inputSchema")
+        try:
+            uri, visibility, deprecated = ui_link(tool)
+        except MCPError as exc:
+            report.add("error", "tool-meta-shape", name, str(exc))
+            continue
         if deprecated:
             report.add("warning", "deprecated-resource-uri", name,
                        'Flat _meta["ui/resourceUri"] is deprecated; use _meta.ui.resourceUri (removed before GA)')
-        if not isinstance(visibility, list) or not visibility or not set(visibility) <= VISIBILITY:
+        if not valid_visibility(visibility):
             report.add("error", "visibility", name, f"_meta.ui.visibility must be a non-empty subset of model/app, got {visibility!r}")
         elif visibility == ["app"] and not uri:
             report.add("info", "app-only-without-view", name, "App-only tool without resourceUri; only views of this server can call it")
-        if not uri:
+        if uri is None:
             continue
         ui_tools += 1
-        if not uri.startswith("ui://"):
+        if not valid_uri(uri):
             report.add("error", "resource-scheme", name, f"resourceUri {uri!r} MUST use the ui:// scheme")
             continue
         if uri in listed and listed[uri].get("mimeType") not in (None, UI_MIME):
@@ -152,26 +216,19 @@ def lint(client, calls=None):
         subject = f"resource {uri}"
         if isinstance(result, MCPError):
             continue
-        contents = (result or {}).get("contents") or []
-        if not contents:
-            report.add("error", "resource-empty", subject, "resources/read returned no contents")
+        try:
+            item = resource_item(result, uri)
+            if item.get("mimeType") != UI_MIME:
+                report.add("error", "resource-mime", subject, f"mimeType MUST be {UI_MIME!r}, got {item.get('mimeType')!r}")
+            html = resource_html(item)
+        except ResourceError as exc:
+            report.add("error", exc.rule, subject, str(exc))
             continue
-        item = contents[0]
-        if item.get("mimeType") != UI_MIME:
-            report.add("error", "resource-mime", subject, f"mimeType MUST be {UI_MIME!r}, got {item.get('mimeType')!r}")
-        if item.get("uri") not in (None, uri):
-            report.add("warning", "resource-uri-echo", subject, f"Contents uri {item.get('uri')!r} does not match {uri!r}")
-        html = item.get("text")
-        if html is None and item.get("blob"):
-            try:
-                html = base64.b64decode(item["blob"]).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                report.add("error", "resource-blob", subject, "blob is not base64-encoded UTF-8 HTML")
-                continue
-        if not html:
-            report.add("error", "resource-content", subject, "Content MUST be provided via text or blob")
-            continue
-        ui_meta = ((item.get("_meta") or {}).get("ui")) or ((listed.get(uri) or {}).get("_meta") or {}).get("ui") or {}
+        meta = listed.get(uri, {}).get("_meta", {})
+        if not isinstance(meta, dict) or not isinstance(meta.get("ui", {}), dict):
+            report.add("error", "resource-meta-shape", subject, "Invalid listed resource metadata")
+            meta = {}
+        ui_meta = item.get("_meta", {}).get("ui", meta.get("ui", {}))
         if "prefersBorder" in ui_meta and not isinstance(ui_meta["prefersBorder"], bool):
             report.add("warning", "prefers-border", subject, "prefersBorder should be a boolean")
         csp = check_csp(report, subject, ui_meta.get("csp"))
@@ -182,13 +239,21 @@ def lint(client, calls=None):
     for tool_name, arguments in (calls or {}).items():
         subject = f"call {tool_name}"
         try:
+            if tool_name not in names or tool_name in duplicates:
+                raise MCPError("Expected exactly one tool with this name")
+            if not isinstance(arguments, dict):
+                raise MCPError("Expected an object for arguments")
             result = client.call(tool_name, arguments)
+            if not isinstance(result, dict):
+                raise MCPError("Expected an object from tools/call")
         except MCPError as exc:
             report.add("error", "call-failed", subject, f"tools/call failed: {exc}")
             continue
         content = result.get("content")
-        if not isinstance(content, list) or not content:
-            report.add("error", "text-fallback", subject, "Tools MUST return a meaningful content array even when UI is available")
+        if not isinstance(content, list) or not any(
+                isinstance(block, dict) and block.get("type") == "text" and nonblank(block.get("text"))
+                for block in content):
+            report.add("error", "text-fallback", subject, "Expected a nonempty text fallback in content")
         if result.get("structuredContent") is not None:
             size = len(json.dumps(result["structuredContent"]))
             report.add("info", "structured-content", subject, f"structuredContent present ({size} bytes)")

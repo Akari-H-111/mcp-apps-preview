@@ -12,47 +12,97 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
-from .client import MCPError, ui_link
-from .lint import lint
+from .client import MCPError, UI_MIME, ui_link, nonblank, valid_visibility, valid_uri
+from .lint import lint, resource_item, resource_html
 
 WEB = Path(__file__).with_name("web")
 STATIC = {"/": ("host.html", "text/html"), "/host.js": ("host.js", "text/javascript"),
           "/host.css": ("host.css", "text/css"), "/sandbox.html": ("sandbox.html", "text/html"),
           "/view-client.js": ("view-client.js", "text/javascript")}
 MAX_BODY = 2_000_000
+ROLES = {"host": "model", "app": "app"}
+
+
+def _tool_link(tool):
+    uri, visibility, _ = ui_link(tool)
+    if not valid_visibility(visibility):
+        raise MCPError(f"Invalid visibility for tool {tool.get('name')!r}")
+    if uri is not None and not valid_uri(uri):
+        raise MCPError(f"Invalid resource URI for tool {tool.get('name')!r}")
+    if not isinstance(tool.get("inputSchema", {}), dict):
+        raise MCPError(f"Invalid input schema for tool {tool.get('name')!r}")
+    return uri, visibility
+
+
+def dispatch(caller, matches):
+    if not isinstance(caller, str) or caller not in ROLES:
+        return "invalid"
+    if not matches:
+        return "missing"
+    if len(matches) != 1:
+        return "duplicate"
+    try:
+        _, visibility = _tool_link(matches[0])
+    except MCPError:
+        return "malformed"
+    return "allow" if ROLES[caller] in visibility else "hidden"
 
 
 class Preview:
-    def __init__(self, client, label):
-        self.client, self.label = client, label
+    def __init__(self, client, label, *, demo=False):
+        self.client, self.label, self.demo = client, label, demo
+
+    def _tools(self):
+        tools = self.client.tools()
+        if not isinstance(tools, list) or any(
+                not isinstance(t, dict) or not nonblank(t.get("name")) for t in tools):
+            raise MCPError("tools/list must return tools with nonempty names")
+        return tools
 
     def describe(self):
         tools = []
-        for tool in self.client.tools():
-            uri, visibility, _ = ui_link(tool)
-            tools.append({"name": tool.get("name"), "title": tool.get("title"), "description": tool.get("description", ""),
-                          "inputSchema": tool.get("inputSchema") or {}, "ui": uri, "visibility": visibility})
+        seen = set()
+        for tool in self._tools():
+            name = tool["name"]
+            if name in seen:
+                raise MCPError(f"Duplicate tool {name!r}")
+            seen.add(name)
+            uri, visibility = _tool_link(tool)
+            tools.append({"name": name, "title": tool.get("title"), "description": tool.get("description", ""),
+                          "inputSchema": tool.get("inputSchema", {}), "ui": uri, "visibility": visibility})
         tools.sort(key=lambda t: (t["ui"] is None, t["name"]))
         return {"version": __version__, "server": self.client.server_info, "protocol": self.client.protocol,
-                "label": self.label, "tools": tools}
+                "label": self.label, "tools": tools, "demo": self.demo}
 
     def call(self, name, arguments, caller):
-        tool = next((t for t in self.client.tools() if t.get("name") == name), None)
-        if tool is None:
+        if not nonblank(name) or not isinstance(arguments, dict):
+            raise ValueError("Expected a nonempty tool name and an object for arguments")
+        tools = self._tools() if isinstance(caller, str) and caller in ROLES else []
+        matches = [t for t in tools if t["name"] == name]
+        decision = dispatch(caller, matches)
+        if decision == "allow":
+            result = self.client.call(name, arguments)
+            if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+                raise MCPError(f"Expected a content array from tool {name!r}")
+            return result
+        if decision == "invalid":
+            raise ValueError("caller must be host or app")
+        if decision == "missing":
             raise PermissionError(f"Unknown tool {name!r}")
-        visibility = ui_link(tool)[1]
-        needed = "app" if caller == "app" else "model"
-        if needed not in visibility:
-            raise PermissionError(f"Tool {name!r} visibility {visibility} does not include {needed!r}")
-        return self.client.call(name, arguments)
+        if decision == "hidden":
+            raise PermissionError(f"Tool {name!r} visibility does not include {ROLES[caller]!r}")
+        if decision == "duplicate":
+            raise MCPError(f"Duplicate tool {name!r}")
+        raise MCPError(f"Invalid tool definition for {name!r}")
 
     def resource(self, uri):
-        if not uri.startswith("ui://"):
+        if not valid_uri(uri):
             raise PermissionError("Only ui:// resources are rendered")
-        contents = (self.client.read(uri) or {}).get("contents") or []
-        if not contents:
-            raise MCPError("Empty resource")
-        return contents[0]
+        item = resource_item(self.client.read(uri), uri)
+        if item.get("mimeType") != UI_MIME:
+            raise MCPError(f"Expected {UI_MIME} for {uri}")
+        resource_html(item)
+        return item
 
 
 def make_handler(preview):
@@ -63,7 +113,10 @@ def make_handler(preview):
             pass
 
         def _send(self, status, body, kind="application/json", extra=None):
-            data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+            try:
+                data = body if isinstance(body, bytes) else json.dumps(body, allow_nan=False).encode("utf-8")
+            except (ValueError, TypeError, RecursionError):
+                status, data = 502, b'{"error":"Invalid JSON from server"}'
             self.send_response(status)
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -87,7 +140,10 @@ def make_handler(preview):
                 if parsed.path == "/api/lint":
                     return self._send(200, lint(preview.client).to_json())
                 if parsed.path == "/api/resource":
-                    return self._send(200, preview.resource(parse_qs(parsed.query).get("uri", [""])[0]))
+                    uris = parse_qs(parsed.query, keep_blank_values=True).get("uri", [])
+                    if len(uris) != 1:
+                        return self._send(400, {"error": "Expected one resource URI"})
+                    return self._send(200, preview.resource(uris[0]))
             except PermissionError as exc:
                 return self._send(403, {"error": str(exc)})
             except MCPError as exc:
@@ -95,19 +151,25 @@ def make_handler(preview):
             self._send(404, {"error": "Not found"})
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
+            if self.path != "/api/call":
+                return self._send(404, {"error": "Not found"})
+            raw = self.headers.get("Content-Length", "")
+            if not raw.isascii() or not raw.isdecimal() or len(raw) > 18:
+                return self._send(400, {"error": "Invalid Content-Length"})
+            length = int(raw)
             if length > MAX_BODY:
                 return self._send(413, {"error": "Request too large"})
             try:
-                body = json.loads(self.rfile.read(length) or b"{}")
-            except json.JSONDecodeError:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                json.dumps(body, allow_nan=False)
+            except (ValueError, RecursionError):
                 return self._send(400, {"error": "Invalid JSON"})
-            if self.path != "/api/call":
-                return self._send(404, {"error": "Not found"})
-            if body.get("caller") not in ("host", "app") or not isinstance(body.get("arguments", {}), dict):
-                return self._send(400, {"error": "caller must be host or app; arguments must be an object"})
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "Expected a JSON object"})
             try:
-                return self._send(200, preview.call(str(body.get("name")), body.get("arguments") or {}, body["caller"]))
+                return self._send(200, preview.call(body.get("name"), body.get("arguments", {}), body.get("caller")))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
             except PermissionError as exc:
                 return self._send(403, {"error": str(exc)})
             except MCPError as exc:
@@ -116,6 +178,5 @@ def make_handler(preview):
     return Handler
 
 
-def serve(client, label, port=8790):
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(Preview(client, label)))
-    return server
+def serve(client, label, port=8790, *, demo=False):
+    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(Preview(client, label, demo=demo)))

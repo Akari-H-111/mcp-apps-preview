@@ -33,3 +33,19 @@ jobs:
           python examples/dice_server.py &
           for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8001/mcp -X POST && break; sleep 0.2; done
           mcp-apps-preview lint --url http://127.0.0.1:8001/mcp --call roll '{"sides": 20}'
+
+  check-model:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install the pinned Lean toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y elan
+          elan toolchain install leanprover/lean4:v4.34.1
+          lean +leanprover/lean4:v4.34.1 --version
+          test -x "$HOME/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean"
+      - name: Compare implementation and model
+        run: python3 -B -m unittest discover -s tests -p test_contract_dispatch.py -v

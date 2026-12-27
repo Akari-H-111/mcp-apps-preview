@@ -21,9 +21,10 @@
     const send = message => parent.postMessage(message, '*');
     const request = (method, params) => new Promise((resolve, reject) => {
       const id = nextId++;
-      pending.set(id, {resolve, reject});
-      send({jsonrpc: '2.0', id, method, params: params || {}});
-      setTimeout(() => { if (pending.delete(id)) reject(new Error(method + ' timed out')); }, 30000);
+      const timer = setTimeout(() => { if (pending.delete(id)) reject(new Error(method + ' timed out')); }, 30000);
+      pending.set(id, {resolve, reject, timer});
+      try { send({jsonrpc: '2.0', id, method, params: params || {}}); }
+      catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
     });
     const notify = (method, params) => send({jsonrpc: '2.0', method, params: params || {}});
     const applyTheme = ctx => {
@@ -33,7 +34,11 @@
     };
     const reportSize = () => {
       const width = Math.ceil(document.documentElement.scrollWidth);
-      const height = Math.ceil(document.documentElement.scrollHeight);
+      // scrollHeight on the root includes the old viewport after a fixed-size preset.
+      const body = document.body;
+      const height = body ? Math.ceil(Math.max(body.scrollHeight, body.getBoundingClientRect().height)
+        + body.getBoundingClientRect().top + global.scrollY + parseFloat(getComputedStyle(body).marginBottom))
+        : Math.ceil(document.documentElement.scrollHeight);
       const key = width + 'x' + height;
       if (!height || key === lastSize) return;
       lastSize = key;
@@ -46,6 +51,7 @@
       if (msg.id !== undefined && !msg.method) {
         const waiter = pending.get(msg.id);
         if (!waiter) return;
+        clearTimeout(waiter.timer);
         pending.delete(msg.id);
         msg.error ? waiter.reject(new Error(msg.error.message || 'Host error')) : waiter.resolve(msg.result);
         return;
@@ -63,7 +69,7 @@
         case 'ping': send({jsonrpc: '2.0', id: msg.id, result: {}}); break;
       }
     });
-    if (global.ResizeObserver) new ResizeObserver(reportSize).observe(document.documentElement);
+    if (global.ResizeObserver) new ResizeObserver(reportSize).observe(document.body || document.documentElement);
     return request('ui/initialize', {appInfo, appCapabilities: {availableDisplayModes: ['inline']}, protocolVersion: '2026-01-26'})
       .then(result => {
         hostContext = (result && result.hostContext) || {};

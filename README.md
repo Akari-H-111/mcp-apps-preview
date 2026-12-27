@@ -1,35 +1,29 @@
 # mcp-apps-preview
 
-**Preview and lint MCP Apps (SEP-1865) from any MCP server: no Node build, no CDN, no chat-host account.**
+A local workbench for developers who build MCP Apps. Browse a server’s tools, run a request, inspect the rendered view and export the result or a diagnostic report.
 
-MCP Apps let a server ship an interactive `ui://` view that hosts such as
-Claude, ChatGPT, VS Code and Goose render inline. Testing one usually means
-wiring it into a chat product. `mcp-apps-preview` gives you three pieces:
+## Try it with sample data
 
-- **`lint`** checks a server against the stable 2026-01-26 spec: `ui://` URIs,
-  `text/html;profile=mcp-app`, tool `_meta.ui` linkage and `visibility`, the
-  deprecated flat key, CSP declarations against what the HTML actually loads,
-  and the required text fallback in tool results. It exits non-zero on errors,
-  so it can gate CI.
-- **`serve`** is a local, spec-following web host. It wraps each view in a
-  cross-origin sandbox proxy with the declared CSP and runs the `ui/initialize`
-  handshake. It delivers `tool-input` and `tool-result`, proxies app-initiated
-  `tools/call` with visibility enforcement, and logs every JSON-RPC message.
-  Presets switch the container between chat (flexible), smart display (fixed
-  960×540) and phone, in light or dark theme.
-- **`view-client.js`** is a roughly 100-line, dependency-free view client you can
-  inline in your `ui://` HTML. It works under the host's default restrictive
-  CSP, offline, with no `unpkg` import.
+Run with Python 3.9 or later from the project root. No external service or Python runtime dependency is required for the built-in example.
 
-Python standard library only, Python 3.9+. It works with Streamable HTTP and
-stdio servers.
+```sh
+python3 -B -m mcp_apps_preview serve --demo --port 8912 --open
+```
 
-![Preview host rendering a view in the smart-display preset with the dark theme; the right panel logs the ui/initialize handshake, tool-input, tool-result and size notifications](docs/preview-host.png)
+On macOS you can also double-click `Launch.command`. The demo opens [Northline Transit](http://127.0.0.1:8912/). Expand the 08:12 train to load stops through the app-only tool. Choose **Cobalt Pier** and **Run tool** to see a different timetable. The data are fictional.
+
+![Preview with a local transit timetable and request inspector](docs/studio.png)
+
+The demo runs its first request automatically. Connecting a development server loads tool descriptions and waits for you to run a tool. Choose a preset for chat, phone or a fixed display. The status strip shows the actual view size and the scale used to fit the workbench.
+
+The host keeps each draft in memory by tool name. Selecting another tool discards late responses from the previous view. A server can still complete work after you leave a view. Use trusted test services with non-sensitive data. The host keeps up to 200 diagnostic entries and shortens long payloads. Result and lint exports contain their original JSON. Check them before sharing.
+
+The command line supports stdio and Streamable HTTP. The host uses a separate local sandbox origin and implements a subset of the [MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). It targets the January 2026 revision. It does not certify arbitrary apps. See the [formal model](formal/MODEL.md) and [acceptance evidence](ACCEPTANCE.md).
 
 ## Use it
 
 ```bash
-pip install git+https://github.com/Akari-H-111/mcp-apps-preview
+python3 -m pip install .
 mcp-apps-preview lint  --url http://127.0.0.1:8000/mcp
 mcp-apps-preview lint  --stdio "python my_server.py" --call my_tool '{"id": 1}' --json
 mcp-apps-preview serve --url http://127.0.0.1:8000/mcp --open
@@ -55,7 +49,7 @@ mcp-apps-preview serve --url http://127.0.0.1:8001/mcp --open
 | error | `resource-content`, `resource-blob`, `html-document` | Content MUST be a valid HTML5 document in `text` or base64 `blob` |
 | error | `visibility` | `_meta.ui.visibility` ⊆ `{"model", "app"}` |
 | error | `text-fallback` (with `--call`) | Tools MUST return a meaningful `content` array even when UI is available |
-| warning | `deprecated-resource-uri` | Flat `_meta["ui/resourceUri"]` is removed before GA |
+| warning | `deprecated-resource-uri` | The host also recognizes the earlier flat key |
 | warning | `csp-resource-undeclared`, `csp-connect-undeclared` | Hosts MUST block undeclared domains; the view's scripts or fetches will fail |
 | warning | `csp-origin`, `csp-unknown-key`, `prefers-border` | Malformed `_meta.ui` values |
 | info | `no-handshake`, `cdn-sdk`, `app-only-without-view`, … | Advisory |
@@ -90,8 +84,7 @@ small, local tool solves:
   panes. The smart-display preset shows how a view behaves in a fixed
   container.
 
-Show Your Work passes `lint` with 0 errors and 0 warnings, and so does the
-dice example.
+Use `python3 -m mcp_apps_preview lint --demo --json` for a local check. The command exits with 0 for a pass, 1 for reported lint errors and 2 for an invocation or connection failure.
 
 ## Develop
 
