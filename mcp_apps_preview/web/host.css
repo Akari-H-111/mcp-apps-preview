@@ -289,9 +289,7 @@ select,
 }
 .stage {
   overflow: auto;
-  background:
-    radial-gradient(#333946 1px, transparent 1.1px) 0 0 / 18px 18px,
-    #101319;
+  background: #0f1116;
   display: flex;
   align-items: flex-start;
   padding: 24px;
@@ -822,5 +820,115 @@ dialog::backdrop {
   }
   .topline h1 {
     font-size: 13px;
+  }
+}
+
+button {
+  transition:
+    scale 240ms cubic-bezier(0.2, 0.85, 0.3, 1.15),
+    background-color 140ms ease,
+    color 140ms ease;
+}
+button:active:not(:disabled) {
+  scale: 0.97;
+  transition-duration: 80ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  button,
+  button:active:not(:disabled) {
+    transition: none;
+    scale: 1;
+  }
+}
+.topline,
+.controls,
+.tabline,
+.tabs,
+.actions,
+.args-tools,
+.statusline {
+  flex-wrap: wrap;
+}
+.controls {
+  min-width: 0;
+}
+.tool-text small,
+#dimensions,
+#log time {
+  font-variant-numeric: tabular-nums;
+}
+#tool-desc,
+#server-info,
+#call-status {
+  text-wrap: pretty;
+}
+#tools .tool-icon {
+  display: inline-flex;
+  align-items: center;
+}
+#tools li button:focus-visible {
+  outline-offset: -3px;
+}
+#choices button[aria-pressed='true'] {
+  background: #304575;
+  border-color: #7e9fd6;
+  color: white;
+}
+#tools .tool-text small {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  body {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .controls,
+  .topline {
+    gap: 8px;
+  }
+  #tools .tool-icon {
+    display: none;
+  }
+  #tools {
+    margin: 0;
+    padding: 0 0 4px;
+  }
+  #tools .tool-text small {
+    display: block;
+  }
+  .console {
+    min-height: 360px;
+    height: auto;
+  }
+  .panel {
+    flex: none;
+    max-height: 50svh;
+  }
+  #choices button,
+  #format,
+  #reset,
+  .controls button,
+  .controls select {
+    min-height: 44px;
+  }
+  .args-tools {
+    gap: 8px;
+  }
+  .workspace {
+    min-width: 0;
+  }
+  .tabline {
+    align-items: flex-start;
+  }
+  .topline h1 {
+    font-size: 15px;
+  }
+  .brand {
+    flex-wrap: wrap;
+  }
+  body.expanded .workspace {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
   }
 }

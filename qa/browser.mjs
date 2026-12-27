@@ -1,8 +1,15 @@
 import puppeteer from 'puppeteer-core'
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
-const browser = await puppeteer.launch({ channel: 'chrome', headless: true })
-const desktop = { width: 1280, height: 800 }
+// Cross-origin frames need the same scale in Chrome and the emulated viewport.
+const deviceScaleFactor = Number(process.env.QA_DPR || 1)
+assert([1, 2].includes(deviceScaleFactor))
+const browser = await puppeteer.launch({
+  channel: 'chrome',
+  headless: true,
+  args: ['--force-device-scale-factor=' + deviceScaleFactor],
+})
+const desktop = { width: 1280, height: 800, deviceScaleFactor }
 const findings = []
 function check(pass, label, detail = '') {
   if (!pass) {
@@ -26,9 +33,16 @@ async function layout(p, name) {
     await p.setViewport({
       width,
       height: width === 640 ? 400 : 800,
-      deviceScaleFactor: width === 640 ? 2 : 1,
+      deviceScaleFactor,
     })
-    await sleep(70)
+    await sleep(100)
+    const frame = p.frames().find((f) => f.url() === 'about:srcdoc')
+    const dims = await frame.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])
+    assert.deepEqual(dims, [
+      720,
+      await p.$eval('#frame-box iframe', (e) => e.clientHeight),
+      deviceScaleFactor,
+    ])
     const problems = await p.evaluate(() => {
       const out = []
       if (document.documentElement.scrollWidth > innerWidth + 1)
@@ -41,14 +55,15 @@ async function layout(p, name) {
           const list = e.closest('#tools')
           if (!list || getComputedStyle(list).overflowX !== 'auto') out.push(key + ' outside')
         }
-        if (e.matches('button,h1,h2,h3') && e.scrollWidth > e.clientWidth + 2) out.push(key + ' overflow')
+        if (e.matches('button,h1,h2,h3') && e.scrollWidth > e.clientWidth + 2)
+          out.push(key + ' overflow')
       }
       return out
     })
     check(!problems.length, name + ' ' + width, problems.slice(0, 6))
   }
   await p.setViewport(desktop)
-  console.log(name, '9 widths, including 640×400 at 2x, and 2x pinch')
+  console.log(name, '9 widths including 640×400 and 2x pinch, DPR', deviceScaleFactor)
 }
 async function mcp(p, requests) {
   const url = 'http://127.0.0.1:8912/'
@@ -111,7 +126,11 @@ async function mcp(p, requests) {
   ]) {
     await p.select('#preset', preset)
     await sleep(170)
-    const dims = await app.evaluate(() => [innerWidth, innerHeight, document.documentElement.scrollWidth])
+    const dims = await app.evaluate(() => [
+      innerWidth,
+      innerHeight,
+      document.documentElement.scrollWidth,
+    ])
     console.log(preset, dims)
     check(
       dims[0] === width && dims[2] === width && (preset !== 'display' || dims[1] === 540),
@@ -163,6 +182,10 @@ async function mcp(p, requests) {
     if (name === 'result') assert.equal(saved.structuredContent.station, 'Harbor Exchange')
     if (name === 'log') assert(Array.isArray(saved) && saved.length >= 5)
   }
+  await replace('#args', '{"id":9007199254740993}')
+  await p.click('#run')
+  assert.match(await text(p, '#call-status'), /safe range/)
+  assert.equal(calls().length, 2)
   await replace('#args', '{')
   await p.click('#run')
   assert.match(await text(p, '#call-status'), /JSON/i)
@@ -225,6 +248,32 @@ async function mcp(p, requests) {
     check(!/08:12/.test(await p.$eval('#result', (e) => e.textContent)), 'superseded result')
   }
   console.log('Non-demo, delayed response checked')
+
+  // Hold the app's acknowledgement until the host changes both controls.
+  p.removeAllListeners('request')
+  p.on('request', async (r) => {
+    if (r.url().startsWith(url + 'api/resource?')) {
+      const resource = await (await fetch(r.url())).json()
+      const ack = "notify('ui/notifications/initialized');"
+      assert(resource.text.includes(ack))
+      resource.text = resource.text.replace(ack, 'window.ack = () => {' + ack + '};')
+      return r.respond({ contentType: 'application/json', body: JSON.stringify(resource) })
+    }
+    return r.continue()
+  })
+  await p.reload()
+  await p.waitForFunction(() => document.querySelector('#log').textContent.includes('ui/initialize'))
+  const view = p.frames().find((f) => f.url() === 'about:srcdoc')
+  await view.waitForFunction(() => !!window.ack)
+  await p.select('#theme', 'dark')
+  await p.select('#preset', 'phone')
+  await view.evaluate(() => window.ack())
+  await view.waitForFunction(
+    async () =>
+      document.documentElement.dataset.theme === 'dark' &&
+      (await connection).hostContext.containerDimensions.width === 390,
+  )
+  console.log('Updated context received on delayed initialization')
 }
 try {
   const p = await browser.newPage()

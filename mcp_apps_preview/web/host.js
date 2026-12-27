@@ -108,7 +108,7 @@
     if (schema.enum?.length) return schema.enum[0]
     if (schema.const !== undefined) return schema.const
     const options = schema.anyOf || schema.oneOf
-    if (options) return example(options.find((o) => o.type !== 'null') || options[0])
+    if (Array.isArray(options)) return example(options.find((o) => o && o.type !== 'null') || options[0])
     switch (schema.type) {
       case 'object': {
         const out = {}
@@ -236,6 +236,8 @@
         break
       }
       case 'ui/initialize':
+        view.initialPreset = $('preset').value
+        view.initialTheme = $('theme').value
         reply({
           protocolVersion: '2026-01-26',
           hostInfo: { name: 'mcp-apps-preview', version: (state.server || {}).version || '0' },
@@ -249,6 +251,8 @@
         $('view-state').textContent = 'App ready'
         $('view-state').className = 'ok'
         view.initialized = true
+        // A user can change the preview while the app is starting.
+        if (view.initialPreset !== $('preset').value || view.initialTheme !== $('theme').value) applyPreset()
         post({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: view.args } })
         post({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: view.result })
         break
@@ -323,9 +327,12 @@
     actions()
   }
   function readArgs() {
-    const data = JSON.parse($('args').value)
-    if (!data || typeof data !== 'object' || Array.isArray(data))
-      throw Error('Use a JSON object such as {}.')
+    const data = JSON.parse($('args').value, (_, value) => {
+      if (typeof value === 'number' && (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER))
+        throw Error('Number outside the safe range. Use a string for a large ID if the schema permits.')
+      return value
+    })
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Use a JSON object such as {}.')
     return data
   }
   function invalid(e) {
@@ -369,6 +376,7 @@
         for (const val of spec.enum) {
           const option = el('button', null, val)
           option.type = 'button'
+          option.dataset.key = name
           option.addEventListener('click', () => {
             try {
               $('args').value = pretty({ ...readArgs(), [name]: val })
@@ -381,6 +389,7 @@
         }
         $('choices').append(group)
       }
+    updateChoices()
     $('definition').textContent = pretty({ name: tool.name, visibility: tool.visibility, view: tool.ui })
     for (const id of ['run', 'args', 'reset', 'format']) $(id).disabled = !allowed
     const info = allowed
@@ -390,7 +399,19 @@
     resetView(info)
     resetResult()
   }
+  function updateChoices() {
+    let args
+    try {
+      args = readArgs()
+    } catch {
+      args = null
+    }
+    for (const btn of $('choices').querySelectorAll('button')) {
+      btn.setAttribute('aria-pressed', String(args?.[btn.dataset.key] === btn.textContent))
+    }
+  }
   $('args').oninput = () => {
+    updateChoices()
     $('args').removeAttribute('aria-invalid')
     if (!$('run').disabled) status('Draft changed · Run to update')
   }
@@ -535,7 +556,12 @@
     if ($('guide').open) return
     if (e.key === 'Escape' && document.body.classList.contains('expanded')) $('expand').click()
     if (e.key === '?' && !e.target.matches('textarea,input')) $('about').click()
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !$('call-form').hidden) {
+    if (
+      e.key === 'Enter' &&
+      (e.metaKey || e.ctrlKey) &&
+      !$('call-form').hidden &&
+      !document.body.classList.contains('expanded')
+    ) {
       e.preventDefault()
       $('call-form').requestSubmit()
     }
@@ -564,6 +590,7 @@
     exportsByTab.lint = null
     tab('log')
     state.tool = null
+    state.server = null
     try {
       const info = await api('/api/server')
       state.server = info
@@ -586,7 +613,14 @@
           li = el('li'),
           text = el('span', 'tool-text', tool.title || tool.name)
         if (tool.title && tool.title !== tool.name) text.append(el('small', null, tool.name))
-        button.append(el('span', 'tool-icon', tool.ui ? '▣' : '◇'), text)
+        const icon = el('span', 'tool-icon')
+        icon.setAttribute('aria-hidden', 'true')
+        const d = tool.ui ? 'M3 4h14v12H3zM3 8h14' : 'm10 2 8 8-8 8-8-8Z'
+        icon.innerHTML =
+          '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="' +
+          d +
+          '"/></svg>'
+        button.append(icon, text)
         if (!tool.visibility.includes('model')) button.append(el('span', 'tag app', 'App only'))
         else if (tool.ui) button.append(el('span', 'tag', 'View'))
         button.onclick = () => select(tool, button)

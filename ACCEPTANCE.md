@@ -25,12 +25,16 @@ python3 -B -m mcp_apps_preview lint --demo --call departure_board '{}' --call tr
 python3 -B -m mcp_apps_preview serve --demo --port 8912
 ```
 
-While the demo runs, open a second terminal and run `npm ci --prefix qa` and `npm test --prefix qa`.
+While the demo runs, open a second terminal and run `npm ci --prefix qa` and `npm test --prefix qa`. Repeat with `QA_DPR=2 npm test --prefix qa` for double density. The test sets the Chrome process and the emulated viewport to the same scale. In a separate diagnostic, overriding only the viewport from 1× to 2× halved the embedded width in headless Chrome.
 
 - All 25 Python tests passed locally with no skips. They include CLI validation, the HTTP API, JSON and SSE replies, pagination, a stdio fixture and a finite timetable consistency check in Lean. The three demo tool calls produced zero lint warnings or errors.
 - In [Dispatch.lean](formal/Dispatch.lean), two theorems cover every list of classified matches. Lean reported no axiom dependencies. The [comparison](tests/test_contract_dispatch.py) checked 93 decisions and their effects. Six approvals forwarded a call once each. The remaining 87 cases forwarded none. The [model guide](formal/MODEL.md) identifies every assumption.
 - Chrome checked nine responsive widths, theme propagation, a request from the transit view, malformed JSON, retry, the keyboard shortcut, delayed responses, tab focus, expanded view and export payloads. Display mode reported 960 × 540. Phone and chat reported widths of 390 and 720.
 - A wheel installed into an isolated package directory served seven routes and passed demo lint. The package includes the local demo and the web client.
+
+## Startup and input checks
+
+The [Chrome suite](qa/browser.mjs) holds the app’s initialization notification, switches the host to dark mode and phone width, then releases the notification. The app must receive both changes. A separate check enters the numeric ID 9007199254740993 and verifies that the form reports a range error without making a call. Responses and exports still use JavaScript number precision.
 
 ## Operating limits
 

@@ -1,95 +1,77 @@
-# mcp-apps-preview
+# MCP Apps Preview
 
-A local workbench for developers who build MCP Apps. Browse a server’s tools, run a request, inspect the rendered view and export the result or a diagnostic report.
+Run an MCP tool locally and inspect the view it returns alongside the request, result and messages. Switch between chat, phone and fixed display sizes without calling the tool again.
 
-## Try it with sample data
+**[Try the transit demo](#try-the-transit-demo)** · [Connect a server](#connect-a-server) · [Lint rules](docs/REFERENCE.md#lint-rules) · [View client](docs/REFERENCE.md#inline-view-client)
 
-Run with Python 3.9 or later from the project root. No external service or Python runtime dependency is required for the built-in example.
+[![Harbor Exchange departure board in the local preview host](docs/timetable.png)](docs/studio.png)
+
+## Try the transit demo
+
+Use Python 3.9 or later. The example runs from the checkout with the standard library and fictional data.
 
 ```sh
+git clone https://github.com/Akari-H-111/mcp-apps-preview.git
+cd mcp-apps-preview
 python3 -B -m mcp_apps_preview serve --demo --port 8912 --open
 ```
 
-On macOS you can also double-click `Launch.command`. The demo opens [Northline Transit](http://127.0.0.1:8912/). Expand the 08:12 train to load stops through the app-only tool. Choose **Cobalt Pier** and **Run tool** to see a different timetable. The data are fictional.
+1. In the [local preview](http://127.0.0.1:8912/), expand **08:12** at Harbor Exchange. The app calls `trip_stops` to show the route. Look for **08:19 · Glass Market**.
+2. Choose **Cobalt Pier** in the request panel. Select **Run tool** or press Ctrl/⌘ + Enter. The timetable now includes **08:34**.
+3. Switch to **Phone** and change the theme. The status strip shows the view’s dimensions and the scale used to fit your screen.
 
-![Preview with a local transit timetable and request inspector](docs/studio.png)
+On macOS, `Launch.command` also starts the demo. Only the built-in demo runs a tool on startup.
 
-The demo runs its first request automatically. Connecting a development server loads tool descriptions and waits for you to run a tool. Choose a preset for chat, phone or a fixed display. The status strip shows the actual view size and the scale used to fit the workbench.
+## Connect a server
 
-The host keeps each draft in memory by tool name. Selecting another tool discards late responses from the previous view. A server can still complete work after you leave a view. Use trusted test services with non-sensitive data. The host keeps up to 200 diagnostic entries and shortens long payloads. Result and lint exports contain their original JSON. Check them before sharing.
+Use a trusted test server with sample data. Replace the URL or stdio command and tool arguments with your own. The default host opens on `127.0.0.1:8790` and loads views from a separate origin on `localhost:8790`.
 
-The command line supports stdio and Streamable HTTP. The host uses a separate local sandbox origin and implements a subset of the [MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). It targets the January 2026 revision. It does not certify arbitrary apps. See the [formal model](formal/MODEL.md) and [acceptance evidence](ACCEPTANCE.md).
-
-## Use it
-
-```bash
-python3 -m pip install .
-mcp-apps-preview lint  --url http://127.0.0.1:8000/mcp
-mcp-apps-preview lint  --stdio "python my_server.py" --call my_tool '{"id": 1}' --json
-mcp-apps-preview serve --url http://127.0.0.1:8000/mcp --open
+```sh
+python3 -m mcp_apps_preview serve --url http://127.0.0.1:8000/mcp --open
 ```
 
-`serve` opens http://127.0.0.1:8790. Views load from `http://localhost:8790`,
-which is a different origin, as the spec requires for web hosts.
+The host keeps a draft for each tool in memory. Switching tools discards late replies from the previous view. The server may still complete a request you started.
 
-Try the bundled example (FastMCP from the MCP Python SDK 1.x: `pip install "mcp>=1.26,<2"`):
+<details>
+<summary>Run the bundled FastMCP dice server with Python 3.10 or later</summary>
 
-```bash
-python examples/dice_server.py &
-mcp-apps-preview serve --url http://127.0.0.1:8001/mcp --open
+From the checkout in a POSIX shell, create an isolated environment and start the server.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install '.[example]'
+python examples/dice_server.py
 ```
 
-### Lint rules
+In a second terminal in the same checkout, run the host.
 
-| Severity | Rule | Spec requirement |
-|---|---|---|
-| error | `resource-scheme` | `resourceUri` MUST use `ui://` |
-| error | `resource-missing` | The referenced resource MUST exist (`resources/read`) |
-| error | `resource-mime`, `listed-mime` | mimeType MUST be `text/html;profile=mcp-app` |
-| error | `resource-content`, `resource-blob`, `html-document` | Content MUST be a valid HTML5 document in `text` or base64 `blob` |
-| error | `visibility` | `_meta.ui.visibility` ⊆ `{"model", "app"}` |
-| error | `text-fallback` (with `--call`) | Tools MUST return a meaningful `content` array even when UI is available |
-| warning | `deprecated-resource-uri` | The host also recognizes the earlier flat key |
-| warning | `csp-resource-undeclared`, `csp-connect-undeclared` | Hosts MUST block undeclared domains; the view's scripts or fetches will fail |
-| warning | `csp-origin`, `csp-unknown-key`, `prefers-border` | Malformed `_meta.ui` values |
-| info | `no-handshake`, `cdn-sdk`, `app-only-without-view`, … | Advisory |
-
-### Inline view client
-
-```html
-<script>/* paste mcp_apps_preview/web/view-client.js here */</script>
-<script>
-McpAppLite.connect({name: 'my-view', version: '1.0.0'}, {
-  onToolResult: result => render(result.structuredContent),
-}).then(app => {
-  button.onclick = async () => render((await app.callTool('refresh', {})).structuredContent);
-});
-</script>
+```sh
+.venv/bin/mcp-apps-preview serve --url http://127.0.0.1:8001/mcp --open
 ```
 
-## Why this exists
+</details>
 
-It was extracted from a hackathon entry,
-[Show Your Work](https://github.com/Akari-H-111/algebraic-constraint-compiler).
-That project needed its MCP Apps certificate card to run inside a custom
-smart-display host with a strict CSP. Along the way we hit problems that a
-small, local tool solves:
+## Inspect and export
 
-- The reference examples import the App SDK from a CDN inside the view, and
-  strict-CSP or offline hosts can't run that.
-- The reference sandbox proxy takes its CSP from a TypeScript dev server. The
-  static `sandbox.html` here injects the CSP in-page and runs on any static
-  host.
-- Size notifications depend on layout, and layout may not happen in hidden
-  panes. The smart-display preset shows how a view behaves in a fixed
-  container.
+**Messages** keeps the latest 200 entries and shortens long payloads. **Result** and **Lint** export the full parsed JSON. Review the files before sharing them.
 
-Use `python3 -m mcp_apps_preview lint --demo --json` for a local check. The command exits with 0 for a pass, 1 for reported lint errors and 2 for an invocation or connection failure.
+JavaScript numbers have limited precision. The request form rejects numbers outside the safe integer range. Numeric IDs in a server response may still round in the view and export. Use strings for large IDs when the schema allows it.
 
-## Develop
+[Full workbench](docs/studio.png) · [Lint report](docs/studio-lint.png) · [Inline client example](docs/REFERENCE.md#inline-view-client)
 
-```bash
-python -m unittest discover -s tests -v   # standard library only; includes a fake stdio MCP server
+## Run checks from a terminal
+
+```sh
+python3 -m mcp_apps_preview lint --demo --json
+python3 -m mcp_apps_preview lint --url http://127.0.0.1:8000/mcp
+python3 -m mcp_apps_preview lint --stdio "python my_server.py" --call my_tool '{"id": 1}' --json
 ```
 
-MIT licensed. Not affiliated with the Model Context Protocol project.
+The first command works offline. The others require your own server. `--call` invokes the named tool. Exit codes are 0 for a pass, 1 for lint errors and 2 for invocation or connection failure.
+
+Run `python3 -B -m unittest discover -s tests -v` for the test suite. The [Lean model](formal/MODEL.md) covers tool dispatch. Separate comparisons and [browser tests](ACCEPTANCE.md) check the implementation. This host implements part of the [January 2026 MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). It cannot certify an app.
+
+[Project background](docs/REFERENCE.md#why-this-exists) · [Checks](https://github.com/Akari-H-111/mcp-apps-preview/actions) · [MIT license](LICENSE)
+
+Independent project. No affiliation with the Model Context Protocol project.
